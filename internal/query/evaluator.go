@@ -19,6 +19,7 @@ type Evaluator struct {
 type IndexReader interface {
 	GetPostings(term string) (types.PostingList, bool)
 	GetTermsByPrefix(prefix string) []string
+	AllDocIDs() []types.DocID
 }
 
 func NewEvaluator(idx IndexReader) *Evaluator {
@@ -225,21 +226,65 @@ func (e *Evaluator) evalAnd(q *types.AndQuery) []*MatchedDoc {
 	if len(q.Children) == 0 {
 		return nil
 	}
-	var result []*MatchedDoc
-	for i, child := range q.Children {
-		childResult := e.Evaluate(child)
-		if childResult == nil {
-			return nil
-		}
-		if i == 0 {
-			result = childResult
+
+	var positive []types.QueryNode
+	var negative []types.QueryNode
+	for _, child := range q.Children {
+		if nq, ok := child.(*types.NotQuery); ok {
+			negative = append(negative, nq.Child)
 		} else {
-			result = intersectResults(result, childResult)
+			positive = append(positive, child)
 		}
+	}
+
+	var result []*MatchedDoc
+	if len(positive) > 0 {
+		for i, child := range positive {
+			childResult := e.Evaluate(child)
+			if childResult == nil {
+				return nil
+			}
+			if i == 0 {
+				result = childResult
+			} else {
+				result = intersectResults(result, childResult)
+			}
+			if len(result) == 0 {
+				return nil
+			}
+		}
+	} else {
+		allIDs := e.idx.AllDocIDs()
+		result = make([]*MatchedDoc, 0, len(allIDs))
+		for _, id := range allIDs {
+			result = append(result, &MatchedDoc{
+				DocID:        id,
+				MatchedTerms: make(map[string][]int),
+			})
+		}
+	}
+
+	for _, negChild := range negative {
+		negResult := e.Evaluate(negChild)
+		if negResult == nil {
+			continue
+		}
+		negSet := make(map[types.DocID]bool)
+		for _, md := range negResult {
+			negSet[md.DocID] = true
+		}
+		filtered := make([]*MatchedDoc, 0, len(result))
+		for _, md := range result {
+			if !negSet[md.DocID] {
+				filtered = append(filtered, md)
+			}
+		}
+		result = filtered
 		if len(result) == 0 {
 			return nil
 		}
 	}
+
 	return result
 }
 
@@ -277,7 +322,25 @@ func (e *Evaluator) evalOr(q *types.OrQuery) []*MatchedDoc {
 }
 
 func (e *Evaluator) evalNot(q *types.NotQuery) []*MatchedDoc {
-	return nil
+	negResult := e.Evaluate(q.Child)
+	negSet := make(map[types.DocID]bool)
+	for _, md := range negResult {
+		negSet[md.DocID] = true
+	}
+	allIDs := e.idx.AllDocIDs()
+	result := make([]*MatchedDoc, 0)
+	for _, id := range allIDs {
+		if !negSet[id] {
+			result = append(result, &MatchedDoc{
+				DocID:        id,
+				MatchedTerms: make(map[string][]int),
+			})
+		}
+	}
+	if len(result) == 0 {
+		return nil
+	}
+	return result
 }
 
 func intersectResults(a, b []*MatchedDoc) []*MatchedDoc {

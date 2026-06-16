@@ -97,89 +97,75 @@ func BuildFragments(content string, matchedTerms map[string][]int, contextSize i
 	}
 
 	runes := []rune(content)
-	tokens := tokenizePositions(content)
+	lowContent := strings.ToLower(content)
+	lowRunes := []rune(lowContent)
 
-	type hit struct {
-		tokenIdx int
-		term     string
+	type charRange struct {
+		start int
+		end   int
 	}
-	var hits []hit
+	var allHits []charRange
+
 	for term := range matchedTerms {
-		for i, t := range tokens {
-			if t.term == term {
-				hits = append(hits, hit{tokenIdx: i, term: term})
-			}
+		if term == "_all" {
+			continue
+		}
+		termRunes := []rune(strings.ToLower(term))
+		if len(termRunes) == 0 {
+			continue
+		}
+		positions := findAllOccurrences(lowRunes, termRunes)
+		for _, start := range positions {
+			allHits = append(allHits, charRange{start: start, end: start + len(termRunes)})
 		}
 	}
-	sort.Slice(hits, func(i, j int) bool {
-		return hits[i].tokenIdx < hits[j].tokenIdx
-	})
 
-	if len(hits) == 0 {
+	if len(allHits) == 0 {
 		return nil
 	}
 
+	sort.Slice(allHits, func(i, j int) bool {
+		return allHits[i].start < allHits[j].start
+	})
+
 	var fragments []types.Fragment
 	lastEnd := -1
+	contextChars := contextSize * 6
 
-	for _, h := range hits {
-		tok := tokens[h.tokenIdx]
-		startToken := h.tokenIdx - contextSize
-		if startToken < 0 {
-			startToken = 0
-		}
-		endToken := h.tokenIdx + contextSize
-		if endToken >= len(tokens) {
-			endToken = len(tokens) - 1
-		}
-
-		charStart := tokens[startToken].start
-		charEnd := tokens[endToken].end
-
-		if charStart <= lastEnd && len(fragments) > 0 {
-			lastFrag := &fragments[len(fragments)-1]
-			if charEnd > lastEnd {
-				oldText := lastFrag.Text
-				extraStart := lastEnd
-				if extraStart >= len(runes) {
-					extraStart = len(runes) - 1
-				}
-				if charEnd > len(runes) {
-					charEnd = len(runes)
-				}
-				extra := string(runes[extraStart:charEnd])
-				lastFrag.Text = oldText + extra
-				lastEnd = charEnd
-				hlStart := tok.start - charStart
-				hlEnd := tok.end - charStart
-				if hlStart < 0 {
-					hlStart = 0
-				}
-				lastFrag.Highlight = append(lastFrag.Highlight, types.Range{
-					Start: hlStart, End: hlEnd,
-				})
-			}
-			continue
-		}
-
+	for _, hit := range allHits {
+		charStart := hit.start - contextChars
 		if charStart < 0 {
 			charStart = 0
 		}
+		charEnd := hit.end + contextChars
 		if charEnd > len(runes) {
 			charEnd = len(runes)
 		}
 
+		if charStart <= lastEnd && len(fragments) > 0 {
+			lastFrag := &fragments[len(fragments)-1]
+			if charEnd > lastEnd {
+				if charEnd > len(runes) {
+					charEnd = len(runes)
+				}
+				extra := string(runes[lastEnd:charEnd])
+				lastFrag.Text = lastFrag.Text + extra
+				lastEnd = charEnd
+			}
+			continue
+		}
+
 		fragText := string(runes[charStart:charEnd])
 		var highlights []types.Range
-		for _, hh := range hits {
-			tt := tokens[hh.tokenIdx]
-			if tt.start >= charStart && tt.end <= charEnd {
+		for _, h := range allHits {
+			if h.start >= charStart && h.end <= charEnd {
 				highlights = append(highlights, types.Range{
-					Start: tt.start - charStart,
-					End:   tt.end - charStart,
+					Start: h.start - charStart,
+					End:   h.end - charStart,
 				})
 			}
 		}
+
 		fragments = append(fragments, types.Fragment{
 			Text:      fragText,
 			Highlight: highlights,
@@ -192,6 +178,26 @@ func BuildFragments(content string, matchedTerms map[string][]int, contextSize i
 	}
 
 	return fragments
+}
+
+func findAllOccurrences(text, pattern []rune) []int {
+	var positions []int
+	if len(pattern) == 0 {
+		return positions
+	}
+	for i := 0; i <= len(text)-len(pattern)+1; i++ {
+		match := true
+		for j := 0; j < len(pattern); j++ {
+			if text[i+j] != pattern[j] {
+				match = false
+				break
+			}
+		}
+		if match {
+			positions = append(positions, i)
+		}
+	}
+	return positions
 }
 
 type tokenPos struct {

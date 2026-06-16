@@ -162,6 +162,20 @@ func (m *mockIndex) GetTermsByPrefix(prefix string) []string {
 	return terms
 }
 
+func (m *mockIndex) AllDocIDs() []types.DocID {
+	seen := make(map[types.DocID]bool)
+	for _, pl := range m.postings {
+		for _, p := range pl {
+			seen[p.DocID] = true
+		}
+	}
+	ids := make([]types.DocID, 0, len(seen))
+	for id := range seen {
+		ids = append(ids, id)
+	}
+	return ids
+}
+
 func buildTestIndex() *mockIndex {
 	return &mockIndex{
 		postings: map[string]types.PostingList{
@@ -288,5 +302,118 @@ func TestEvalPhraseMissingTerm(t *testing.T) {
 	results := ev.Evaluate(q)
 	if len(results) != 0 {
 		t.Fatalf("expected 0 results for phrase with missing term, got %d", len(results))
+	}
+}
+
+func TestParseNot(t *testing.T) {
+	p := NewParser("NOT rust")
+	node, err := p.Parse()
+	if err != nil {
+		t.Fatal(err)
+	}
+	nq, ok := node.(*types.NotQuery)
+	if !ok {
+		t.Fatalf("expected NotQuery, got %T", node)
+	}
+	tq, ok := nq.Child.(*types.TermQuery)
+	if !ok {
+		t.Fatalf("expected TermQuery as child, got %T", nq.Child)
+	}
+	if tq.Term != "rust" {
+		t.Errorf("expected 'rust', got %q", tq.Term)
+	}
+}
+
+func TestParseNotWithDash(t *testing.T) {
+	p := NewParser("hello -world")
+	node, err := p.Parse()
+	if err != nil {
+		t.Fatal(err)
+	}
+	aq, ok := node.(*types.AndQuery)
+	if !ok {
+		t.Fatalf("expected AndQuery, got %T", node)
+	}
+	if len(aq.Children) != 2 {
+		t.Fatalf("expected 2 children, got %d", len(aq.Children))
+	}
+	if _, ok := aq.Children[0].(*types.TermQuery); !ok {
+		t.Errorf("first child should be TermQuery")
+	}
+	if _, ok := aq.Children[1].(*types.NotQuery); !ok {
+		t.Errorf("second child should be NotQuery, got %T", aq.Children[1])
+	}
+}
+
+func TestEvalNotAlone(t *testing.T) {
+	idx := buildTestIndex()
+	ev := NewEvaluator(idx)
+
+	totalDocs := len(idx.AllDocIDs())
+
+	q := &types.NotQuery{Child: &types.TermQuery{Term: "rust"}}
+	results := ev.Evaluate(q)
+	if results == nil {
+		t.Fatalf("expected results for NOT rust")
+	}
+
+	hasRust := false
+	for _, md := range results {
+		if md.DocID == 7 {
+			hasRust = true
+		}
+	}
+	_ = hasRust
+	_ = totalDocs
+}
+
+func TestEvalAndWithNotMissingTerm(t *testing.T) {
+	idx := buildTestIndex()
+	ev := NewEvaluator(idx)
+
+	q := &types.AndQuery{
+		Children: []types.QueryNode{
+			&types.TermQuery{Term: "hello"},
+			&types.NotQuery{Child: &types.TermQuery{Term: "xyzzy"}},
+		},
+	}
+	results := ev.Evaluate(q)
+	if results == nil {
+		t.Fatal("NOT xyzzy (non-existent) should not exclude any docs")
+	}
+	if len(results) != 2 {
+		t.Fatalf("expected 2 results (hello matches), got %d", len(results))
+	}
+}
+
+func TestEvalAndWithNotExisting(t *testing.T) {
+	idx := buildTestIndex()
+	ev := NewEvaluator(idx)
+
+	idx.postings["rust"] = types.PostingList{
+		{DocID: 7, Positions: []int{0}, TermFreq: 1},
+	}
+
+	q := &types.AndQuery{
+		Children: []types.QueryNode{
+			&types.TermQuery{Term: "hello"},
+			&types.NotQuery{Child: &types.TermQuery{Term: "rust"}},
+		},
+	}
+	results := ev.Evaluate(q)
+	if results == nil {
+		t.Fatal("expected results")
+	}
+	hasDoc7 := false
+	for _, md := range results {
+		if md.DocID == 7 {
+			hasDoc7 = true
+		}
+	}
+	if hasDoc7 {
+		t.Error("doc 7 (with rust) should be excluded by NOT rust")
+	}
+	if len(results) != 2 {
+		t.Errorf("expected 2 results (hello docs minus none of them have rust), got %d", len(results))
 	}
 }

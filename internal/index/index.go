@@ -172,6 +172,16 @@ func (idx *Index) GetDocument(docID types.DocID) (*types.Document, bool) {
 	return doc, ok
 }
 
+func (idx *Index) AllDocIDs() []types.DocID {
+	idx.mu.RLock()
+	defer idx.mu.RUnlock()
+	ids := make([]types.DocID, 0, len(idx.Documents))
+	for id := range idx.Documents {
+		ids = append(ids, id)
+	}
+	return ids
+}
+
 func (idx *Index) recomputeAvgDocLen() {
 	total := 0
 	for _, doc := range idx.Documents {
